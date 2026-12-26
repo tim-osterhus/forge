@@ -416,3 +416,40 @@ async def test_stop_closes_connected_queued_client_without_dispatch(client):
             writer.close()
             await writer.wait_closed()
         await server.stop()
+
+
+@pytest.mark.parametrize("when", ["before", "during"])
+@pytest.mark.parametrize("reset", [False, True], ids=["eof", "reset"])
+async def test_dropped_stream_never_flushes_success(client, monkeypatch, when, reset):
+    server = HTTPServer(
+        client, ContextManager(strategy=NoCompact(), budget_tokens=8192),
+        ClientAdapter.LLAMAFILE, serialize_requests=False, native_auto=True,
+    )
+    reader = asyncio.StreamReader()
+    writer = MagicMock(spec=asyncio.StreamWriter)
+    writer.is_closing.return_value = False
+    predispatch = server._predispatch
+
+    def drop():
+        if reset:
+            reader.set_exception(ConnectionResetError())
+        else:
+            reader.feed_eof()
+
+    async def discover(*args):
+        assert when == "during", "discovery started after disconnect"
+        result = await predispatch(*args)
+        drop()
+        return result
+
+    monkeypatch.setattr(server, "_predispatch", discover)
+    if when == "before":
+        drop()
+    body = json.dumps({
+        "messages": [{"role": "user", "content": "go"}],
+        "tools": [{"type": "function", "function": {"name": "search"}}],
+        "stream": True,
+    }).encode()
+    await server._handle_completions(writer, body, reader=reader)
+    writer.write.assert_not_called()
+    client._http.post.assert_not_awaited()

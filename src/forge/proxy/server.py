@@ -695,6 +695,13 @@ class HTTPServer:
         reader: asyncio.StreamReader | None = None,
     ) -> None:
         """POST /v1/chat/completions (or /v1/messages) — the main proxy endpoint."""
+        def peer_closed() -> bool:
+            return self._native_auto and reader is not None and (
+                reader.at_eof() or reader.exception() is not None or writer.is_closing()
+            )
+
+        if peer_closed():
+            return
         headers = headers or {}
         try:
             body = json.loads(body_bytes)
@@ -732,6 +739,8 @@ class HTTPServer:
         # is shared with buffered requests, whose discovery stays in the worker.
         if is_stream:
             predispatch = await self._predispatch(body, protocol, headers)
+            if peer_closed():
+                return
             request_facts = predispatch.facts
             if predispatch.error is not None:
                 await self._send_exception(
@@ -739,12 +748,11 @@ class HTTPServer:
                 )
                 return
 
-        if is_stream:
             await self._send_sse_header(writer)
 
         if self._native_auto and reader is not None:
-            request_facts.peer_closed = lambda: reader.at_eof() or reader.exception() is not None
-            if request_facts.peer_closed():
+            request_facts.peer_closed = peer_closed
+            if is_stream and peer_closed():
                 return
 
         if not self._serialize and not self._native_auto:
