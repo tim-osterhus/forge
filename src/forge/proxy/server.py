@@ -200,6 +200,7 @@ class HTTPServer:
         backend_protocol: str = "openai",
         backend_api_key_present: bool = False,
         lazy_discovery: LazyDiscovery | None = None,
+        native_auto: bool = False,
     ) -> None:
         self._client = client
         self._context_manager = context_manager
@@ -209,6 +210,7 @@ class HTTPServer:
         self._max_retries = max_retries
         self._max_tool_errors = max_tool_errors
         self._rescue_enabled = rescue_enabled
+        self._native_auto = native_auto
         self._inject_respond_tool = inject_respond_tool
         self._reasoning_replay = validate_reasoning_replay(reasoning_replay)
         # Target wire protocol of the backend (relocation target) and whether a
@@ -883,6 +885,7 @@ class HTTPServer:
                 max_retries=self._max_retries,
                 max_tool_errors=self._max_tool_errors,
                 rescue_enabled=self._rescue_enabled,
+                native_auto=self._native_auto,
                 inject_respond_tool=self._inject_respond_tool,
                 protocol=protocol,
                 reasoning_replay=self._reasoning_replay,

@@ -333,6 +333,7 @@ async def handle_chat_completions(
     lazy_discovery: LazyDiscovery | None = None,
     request_facts: RequestFacts | None = None,
     catalog_fetcher: CatalogFetcher | None = None,
+    native_auto: bool = False,
 ) -> dict[str, Any] | list[dict[str, Any]]:
     """Handle an inbound completions request.
 
@@ -348,6 +349,7 @@ async def handle_chat_completions(
         max_retries: Max consecutive retries for bad responses.
         max_tool_errors: Max consecutive tool-call errors (malformed args).
         rescue_enabled: Whether to attempt rescue parsing.
+        native_auto: Require a native finish for auto-tool turns.
         inject_respond_tool: When True and the client request supplies tools,
             inject forge's synthetic respond() tool so the model stays in
             tool-calling mode (the call is stripped from the outbound
@@ -469,7 +471,8 @@ async def handle_chat_completions(
 
     # Set up guardrails
     native_auto = (
-        protocol == "openai"
+        native_auto
+        and protocol == "openai"
         and client_adapter == ClientAdapter.LLAMAFILE
         and getattr(client, "mode", None) == "native"
         and body.get("tool_choice", "auto") == "auto"

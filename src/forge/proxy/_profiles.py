@@ -125,6 +125,7 @@ def _parse_profile_document(
         max_tool_errors=values["max_tool_errors"],  # type: ignore[arg-type]
         rescue_enabled=not values["no_rescue"],
         backend_capability=values["backend_capability"],  # type: ignore[arg-type]
+        native_auto=values["native_auto"],  # type: ignore[arg-type]
         inject_respond_tool=values["inject_respond_tool"],  # type: ignore[arg-type]
         backend_timeout=values["backend_timeout"],  # type: ignore[arg-type]
         reasoning_replay=values["reasoning_replay"],  # type: ignore[arg-type]

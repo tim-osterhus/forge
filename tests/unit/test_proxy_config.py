@@ -140,3 +140,14 @@ def test_invalid_construction_precedes_runtime_and_environment_side_effects() ->
         pytest.raises(ValueError, match="requires gguf"),
     ):
         ProxyServer(backend="llamaserver")
+
+
+@pytest.mark.parametrize("options", [
+    {"backend": "ollama"},
+    {"backend_capability": "prompt"},
+    {"inject_respond_tool": True},
+    {"reasoning_replay": "full"},
+])
+def test_native_auto_requires_compatible_external_settings(options):
+    with pytest.raises(ValueError, match="native_auto requires"):
+        ProxyServer(backend_url="http://host", native_auto=True, **options)

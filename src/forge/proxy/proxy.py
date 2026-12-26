@@ -84,6 +84,7 @@ class ProxyServer:
         backend_timeout: float = 300.0,
         reasoning_replay: ReasoningReplay = DEFAULT_REASONING_REPLAY,
         backend_api_key: str | None = None,
+        native_auto: bool = False,
     ) -> None:
         """
         Args:
@@ -130,6 +131,8 @@ class ProxyServer:
                 valid for llama.cpp/llamafile backends; rejected for vllm/ollama
                 and the anthropic protocol. Selected once at construction and
                 frozen — never probed or switched mid-stream.
+            native_auto: Require native stop/tool_calls finishes and report
+                per-attempt facts for OpenAI auto-tool requests.
             inject_respond_tool: When True, inject forge's synthetic respond()
                 tool into requests that already carry tools (keeps the model in
                 tool-calling mode). Default False. Orthogonal to
@@ -162,6 +165,7 @@ class ProxyServer:
             max_tool_errors=max_tool_errors,
             rescue_enabled=rescue_enabled,
             backend_capability=backend_capability,
+            native_auto=native_auto,
             inject_respond_tool=inject_respond_tool,
             backend_timeout=backend_timeout,
             reasoning_replay=reasoning_replay,
@@ -189,6 +193,7 @@ class ProxyServer:
         self._max_tool_errors = config.max_tool_errors
         self._rescue_enabled = config.rescue_enabled
         self._backend_capability = config.backend_capability
+        self._native_auto = config.native_auto
         self._inject_respond_tool = config.inject_respond_tool
         self._backend_protocol = config.protocol
         self._backend_timeout = config.backend_timeout
@@ -274,6 +279,7 @@ class ProxyServer:
             max_retries=self._max_retries,
             max_tool_errors=self._max_tool_errors,
             rescue_enabled=self._rescue_enabled,
+            native_auto=self._native_auto,
             inject_respond_tool=self._inject_respond_tool,
             reasoning_replay=self._reasoning_replay,
             backend_protocol=self._backend_protocol,

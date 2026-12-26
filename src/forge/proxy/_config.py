@@ -45,6 +45,7 @@ class _RawProxyConfig:
     backend_timeout: float
     reasoning_replay: str
     backend_api_key: str | None
+    native_auto: bool = False
 
 
 @dataclass(frozen=True)
@@ -72,6 +73,7 @@ class _NormalizedProxyConfig:
     backend_timeout: float
     reasoning_replay: ReasoningReplay
     backend_api_key: str | None
+    native_auto: bool = False
 
 
 def _normalize_model(model: str | None) -> str | None:
@@ -203,6 +205,18 @@ def _normalize_proxy_config(raw: _RawProxyConfig) -> _NormalizedProxyConfig:
         supported = ", ".join(sorted(profile.family_profile.tool_capabilities))
         raise ValueError(f"backend_capability must be one of: {supported}")
 
+    if raw.native_auto and (
+        not isinstance(profile, UnmanagedBackendProfile)
+        or profile.family_profile.client_adapter != ClientAdapter.LLAMAFILE
+        or raw.backend_capability != "native"
+        or raw.inject_respond_tool
+        or raw.reasoning_replay != "none"
+    ):
+        raise ValueError(
+            "native_auto requires an external llama adapter, native tools, "
+            "no respond injection and reasoning_replay='none'"
+        )
+
     extra_flags = tuple(raw.extra_flags or ())
     _validate_extra_flags(profile, extra_flags)
 
@@ -261,6 +275,7 @@ def _normalize_proxy_config(raw: _RawProxyConfig) -> _NormalizedProxyConfig:
         max_tool_errors=raw.max_tool_errors,
         rescue_enabled=raw.rescue_enabled,
         backend_capability=raw.backend_capability,
+        native_auto=raw.native_auto,
         inject_respond_tool=raw.inject_respond_tool,
         backend_timeout=raw.backend_timeout,
         reasoning_replay=validate_reasoning_replay(raw.reasoning_replay),
