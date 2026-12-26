@@ -958,7 +958,7 @@ class HTTPServer:
             "Cache-Control: no-cache\r\n"
             "Transfer-Encoding: chunked\r\n"
             "Access-Control-Allow-Origin: *\r\n"
-            "Connection: keep-alive\r\n"
+            "Connection: close\r\n"
             "\r\n"
         )
         writer.write(header.encode())
