@@ -206,14 +206,15 @@ def _normalize_proxy_config(raw: _RawProxyConfig) -> _NormalizedProxyConfig:
         raise ValueError(f"backend_capability must be one of: {supported}")
 
     if raw.native_auto and (
-        not isinstance(profile, UnmanagedBackendProfile)
+        raw.backend != "llamaserver"
+        or not isinstance(profile, UnmanagedBackendProfile)
         or profile.family_profile.client_adapter != ClientAdapter.LLAMAFILE
         or raw.backend_capability != "native"
         or raw.inject_respond_tool
         or raw.reasoning_replay != "none"
     ):
         raise ValueError(
-            "native_auto requires an external llama adapter, native tools, "
+            "native_auto requires an external llamaserver, native tools, "
             "no respond injection and reasoning_replay='none'"
         )
 

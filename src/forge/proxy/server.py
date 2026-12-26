@@ -733,19 +733,27 @@ class HTTPServer:
         if is_stream:
             await self._send_sse_header(writer)
 
-        item = _QueueItem(
-            body=body, prepared=prepared, protocol=protocol,
-            headers=headers, facts=request_facts,
-            reader=reader if self._native_auto else None,
-        )
-        if self._serialize:
-            self._queue.put_nowait(item)
+        if self._native_auto and reader is not None:
+            request_facts.peer_closed = reader.at_eof
+            if reader.at_eof() or reader.exception():
+                return
+
+        if not self._serialize and not self._native_auto:
+            result = await self._run_handler(body, prepared, protocol, headers, request_facts)
         else:
-            item.active = asyncio.create_task(self._run_handler(
-                body, prepared, protocol, headers, request_facts,
-            ))
-            item.future = item.active
-        result = await self._await_with_disconnect(item, writer)
+            item = _QueueItem(
+                body=body, prepared=prepared, protocol=protocol,
+                headers=headers, facts=request_facts,
+                reader=reader if self._native_auto else None,
+            )
+            if self._serialize:
+                self._queue.put_nowait(item)
+            else:
+                item.active = asyncio.create_task(self._run_handler(
+                    body, prepared, protocol, headers, request_facts,
+                ))
+                item.future = item.active
+            result = await self._await_with_disconnect(item, writer)
 
         if result is None:
             # Client disconnected

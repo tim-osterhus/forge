@@ -157,7 +157,7 @@ _OPTIONS = (
         "native_auto", ("--native-auto",), "boolean", False,
         argparse_kwargs={
             "action": "store_true",
-            "help": "Require native finishes and report attempts on OpenAI auto-tool turns (external llama backend).",
+            "help": "Require native finishes and report attempts on OpenAI auto-tool turns (external llamaserver).",
         },
     ),
     _OptionDefinition(

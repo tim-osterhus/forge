@@ -91,6 +91,7 @@ class RequestFacts:
     completed: bool = False
     usage: TokenUsage | None = None
     native_trace: _NativeTrace | None = None
+    peer_closed: Callable[[], bool] | None = None
 
 
 def observe_request_context(
@@ -306,14 +307,18 @@ def _prepare_request(
 class _NativeAutoValidator(ResponseValidator):
     """A native stop can end an OpenAI auto-tool turn without a tool."""
 
-    def __init__(self, tool_names: list[str], trace: _NativeTrace) -> None:
+    def __init__(self, tool_names: list[str], facts: RequestFacts) -> None:
         super().__init__(tool_names, rescue_enabled=False)
-        self.trace = trace
+        self.facts = facts
 
     def validate(self, response: RichMessage) -> ValidationResult:
-        if not self.trace.attempts:
+        trace = self.facts.native_trace
+        if not trace or not trace.attempts:
             raise BackendError(502, "missing native attempt")
-        attempt = self.trace.attempts[-1]
+        attempt = trace.attempts[-1]
+        if self.facts.peer_closed and self.facts.peer_closed():
+            attempt["cause"] = "disconnected"
+            raise BackendError(502, "client disconnected")
         expected = "tool_calls" if response.tool_calls else "stop"
         if attempt["finish_reason"] != expected:
             attempt["cause"] = "invalid_finish"
@@ -493,7 +498,7 @@ async def handle_chat_completions(
     )
     if native_auto:
         metadata.native_trace = request_facts.native_trace = _NativeTrace()
-        validator = _NativeAutoValidator(tool_names, metadata.native_trace)
+        validator = _NativeAutoValidator(tool_names, request_facts)
     else:
         validator = ResponseValidator(tool_names, rescue_enabled=rescue_enabled)
     error_tracker = ErrorTracker(
