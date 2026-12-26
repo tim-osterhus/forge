@@ -1,6 +1,7 @@
 """Semantic reply parsers, shared by buffered and streamed backend replies."""
 
 import json
+import re
 
 from forge.clients.base import ChunkType, StreamChunk
 from forge.core.codecs import openai_message, anthropic_message
@@ -10,8 +11,39 @@ from forge.errors import BackendError
 from forge.prompts.think_tags import extract_think_tags
 
 
+# Only explicitly quoted, single-line examples are unambiguous literals.
+# Consume those as units, including inside hidden reasoning. Never guess on
+# nested, unmatched or crossed delimiters.
+_NATIVE_TAG = re.compile(
+    r"`(?:<think>[^<`\n]*</think>|\[THINK\][^\[`\n]*\[/THINK\])`"
+    r"|</?think>|\[/?THINK\]"
+)
+
+
+def _visible_native_text(text: str) -> str:
+    closing = None
+    visible = []
+    start = 0
+    for match in _NATIVE_TAG.finditer(text):
+        tag = match.group()
+        if tag.startswith("`"):
+            continue
+        if closing is not None and tag == closing:
+            start = match.end()
+            closing = None
+        elif closing is None and tag in ("<think>", "[THINK]"):
+            visible.append(text[start:match.start()])
+            closing = "</think>" if tag == "<think>" else "[/THINK]"
+        else:
+            raise BackendError(502, "ambiguous reasoning delimiters")
+    if closing is not None:
+        raise BackendError(502, "incomplete reasoning block")
+    return "".join(visible) + text[start:]
+
+
 def openai_reply(
-    message: dict, *, capture_reasoning: bool = True, ollama: bool = False
+    message: dict, *, capture_reasoning: bool = True, ollama: bool = False,
+    native_auto: bool = False,
 ) -> RichMessage:
     value = dict(message)
     value["role"] = "assistant"
@@ -28,6 +60,9 @@ def openai_reply(
     reply = openai_message(value, imported=False, native_arguments=ollama)
     for part in list(reply.parts):
         if isinstance(part, TextPart):
+            if native_auto:
+                part.text = _visible_native_text(part.text)
+                continue
             thinking, text = extract_think_tags(part.text)
             part.text = text
             if (
@@ -40,7 +75,7 @@ def openai_reply(
                 reply.parts.insert(
                     0, ReasoningPart(thinking, field_name="reasoning_content")
                 )
-    if not capture_reasoning:
+    if native_auto or not capture_reasoning:
         reply.parts = [p for p in reply.parts if not isinstance(p, ReasoningPart)]
     return reply
 

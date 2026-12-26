@@ -663,7 +663,10 @@ class LlamafileClient:
                 500, "response has no choices", raw_body=json.dumps(data, default=str)
             )
         return self._prompt_reply(
-            openai_reply(choices[0].get("message", {}), capture_reasoning=self._think),
+            openai_reply(
+                choices[0].get("message", {}), capture_reasoning=self._think,
+                native_auto=trace is not None,
+            ),
             request,
         )
 

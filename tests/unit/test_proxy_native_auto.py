@@ -113,3 +113,29 @@ async def test_native_correction_reports_only_this_requests_attempts(client, str
     assert next_result["forge"]["retries"] == 0
     assert next_result["forge"]["attempts"][0]["usage"] is None
     assert next_result["usage"] is None
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize(("opening", "closing"), [
+    ("<think>", "</think>"), ("[THINK]", "[/THINK]"),
+])
+async def test_quoted_examples_survive_but_reasoning_stays_hidden(
+    client, stream, opening, closing
+):
+    literal = f"`{opening}example{closing}`"
+    text = f"Keep {literal} exactly."
+    mixed = f"{opening}hidden {literal}{closing}{text}"
+    result = await run(client, response(text=mixed, reasoning_content="private"), stream=stream)
+    choice = (result[0] if stream else result)["choices"][0]
+    assert choice["delta" if stream else "message"] == {"role": "assistant", "content": text}
+    assert "hidden" not in str(result) and "private" not in str(result)
+    assert client._http.post.await_count == 1
+
+
+@pytest.mark.parametrize("text", [
+    "answer<think>hidden", "<think>hidden[/THINK]", "<think><think>nested</think></think>",
+])
+async def test_unbalanced_reasoning_fails_closed(client, text):
+    with pytest.raises(BackendError):
+        await run(client, response(text=text))
+    assert client._http.post.await_count == 1
