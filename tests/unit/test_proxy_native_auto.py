@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from unittest.mock import MagicMock
 
 import httpx
 import pytest
@@ -207,3 +208,33 @@ async def test_disconnect_aborts_correction_and_skips_queued_turn(client, serial
             writer.close()
             await writer.wait_closed()
         await server.stop()
+
+
+@pytest.mark.parametrize("reset", [False, True], ids=["eof", "reset"])
+async def test_peer_closed_before_validation_blocks_correction(client, reset):
+    server = HTTPServer(
+        client, ContextManager(strategy=NoCompact(), budget_tokens=8192),
+        ClientAdapter.LLAMAFILE, serialize_requests=False, native_auto=True,
+    )
+    reader = asyncio.StreamReader()
+    writer = MagicMock(spec=asyncio.StreamWriter)
+    writer.is_closing.return_value = False
+
+    async def post(*args, **kwargs):
+        # No suspension between the peer signal and validation. The background
+        # reader cannot cancel the handler before it decides whether to retry.
+        if client._http.post.await_count == 1:
+            if reset:
+                reader.set_exception(ConnectionResetError())
+            else:
+                reader.feed_eof()
+            return response("tool_calls", None, '{"query":')
+        return response()
+
+    client._http.post.side_effect = post
+    body = json.dumps({
+        "messages": [{"role": "user", "content": "go"}],
+        "tools": [{"type": "function", "function": {"name": "search"}}],
+    }).encode()
+    await server._handle_completions(writer, body, reader=reader)
+    assert client._http.post.await_count == 1

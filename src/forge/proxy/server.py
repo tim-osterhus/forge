@@ -734,8 +734,8 @@ class HTTPServer:
             await self._send_sse_header(writer)
 
         if self._native_auto and reader is not None:
-            request_facts.peer_closed = reader.at_eof
-            if reader.at_eof() or reader.exception():
+            request_facts.peer_closed = lambda: reader.at_eof() or reader.exception() is not None
+            if request_facts.peer_closed():
                 return
 
         if not self._serialize and not self._native_auto:
