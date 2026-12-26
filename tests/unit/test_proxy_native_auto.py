@@ -1,5 +1,7 @@
 """Native finish handling through the buffered llama adapter and real guardrails."""
 
+import asyncio
+import json
 
 import httpx
 import pytest
@@ -9,6 +11,7 @@ from forge.clients.llamafile import LlamafileClient
 from forge.context.manager import ContextManager
 from forge.context.strategies import NoCompact
 from forge.errors import BackendError
+from forge.proxy.server import HTTPServer
 from tests.canonical import handle_chat_completions
 
 
@@ -139,3 +142,68 @@ async def test_unbalanced_reasoning_fails_closed(client, text):
     with pytest.raises(BackendError):
         await run(client, response(text=text))
     assert client._http.post.await_count == 1
+
+
+@pytest.mark.parametrize("serialized", [True, False])
+async def test_disconnect_aborts_correction_and_skips_queued_turn(client, serialized):
+    server = HTTPServer(
+        client, ContextManager(strategy=NoCompact(), budget_tokens=8192),
+        ClientAdapter.LLAMAFILE, port=0, serialize_requests=serialized, native_auto=True,
+    )
+    correcting, cancelled = asyncio.Event(), asyncio.Event()
+    requests = []
+
+    async def post(url, *, json, headers):
+        label = json["messages"][0]["content"]
+        requests.append(label)
+        if label == "next":
+            return response()
+        if len(requests) == 1:
+            return response("tool_calls", None, '{"query":')
+        assert "[ToolArgValidationError]" in json["messages"][-1]["content"]
+        correcting.set()
+        try:
+            await asyncio.Future()
+        finally:
+            cancelled.set()
+
+    client._http.post.side_effect = post
+    writers = []
+
+    async def send(label):
+        reader, writer = await asyncio.open_connection("127.0.0.1", port)
+        writers.append(writer)
+        body = json.dumps({
+            "messages": [{"role": "user", "content": label}],
+            "tools": [{"type": "function", "function": {"name": "search"}}],
+            "stream": True,
+        }).encode()
+        writer.write(
+            b"POST /v1/chat/completions HTTP/1.1\r\nHost: localhost\r\n"
+            + f"Content-Length: {len(body)}\r\n\r\n".encode() + body
+        )
+        await writer.drain()
+        assert b"Connection: close" in await reader.readuntil(b"\r\n\r\n")
+        return reader, writer
+
+    await server.start()
+    port = server._server.sockets[0].getsockname()[1]
+    try:
+        async with asyncio.timeout(5):
+            active, writer = await send("active")
+            await correcting.wait()
+            if serialized:
+                queued, queued_writer = await send("queued")
+                queued_writer.write_eof()
+                assert await queued.read() == b""
+            writer.write_eof()
+            assert await active.read() == b""
+            await cancelled.wait()
+            healthy, _ = await send("next")
+            assert b"data: [DONE]" in await healthy.read()
+            assert requests == ["active", "active", "next"]
+    finally:
+        for writer in writers:
+            writer.close()
+            await writer.wait_closed()
+        await server.stop()

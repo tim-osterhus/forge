@@ -156,7 +156,7 @@ class _QueueItem:
     headers: dict[str, str] = field(default_factory=dict)
     facts: RequestFacts = field(default_factory=RequestFacts)
     future: asyncio.Future = field(default=None)  # type: ignore[assignment]
-    cancelled: bool = False
+    active: asyncio.Task | None = None
 
     def __post_init__(self) -> None:
         if self.future is None:
@@ -308,16 +308,20 @@ class HTTPServer:
         while True:
             item = await self._queue.get()
             try:
-                if item.cancelled or item.future.cancelled():
+                if item.future.cancelled():
                     logger.info("   Skipping cancelled request")
                     continue
-                result = await self._run_handler(
+                item.active = asyncio.create_task(self._run_handler(
                     item.body, item.prepared, item.protocol, item.headers, item.facts,
-                )
+                ))
+                result = await item.active
                 if not item.future.done():
                     item.future.set_result(result)
             except asyncio.CancelledError:
-                raise
+                # A cancelled child must not take the shared worker with it.
+                if asyncio.current_task().cancelling() or not item.future.cancelled():
+                    item.future.cancel()
+                    raise
             except Exception as exc:
                 if not item.future.done():
                     item.future.set_result(exc)
@@ -381,11 +385,11 @@ class HTTPServer:
                 # llama.cpp-native clients (pi-llama-cpp) POST the unprefixed
                 # one, so a transparent front must accept it too.
                 await self._handle_completions(
-                    writer, body_bytes, protocol="openai", headers=headers,
+                    writer, body_bytes, protocol="openai", headers=headers, reader=reader,
                 )
             elif method == "POST" and path == "/v1/messages":
                 await self._handle_completions(
-                    writer, body_bytes, protocol="anthropic", headers=headers,
+                    writer, body_bytes, protocol="anthropic", headers=headers, reader=reader,
                 )
             elif method == "OPTIONS":
                 await self._send_cors_preflight(writer)
@@ -674,6 +678,7 @@ class HTTPServer:
         body_bytes: bytes,
         protocol: str = "openai",
         headers: dict[str, str] | None = None,
+        reader: asyncio.StreamReader | None = None,
     ) -> None:
         """POST /v1/chat/completions (or /v1/messages) — the main proxy endpoint."""
         headers = headers or {}
@@ -720,31 +725,21 @@ class HTTPServer:
                 )
                 return
 
+        if is_stream:
+            await self._send_sse_header(writer)
+
+        item = _QueueItem(
+            body=body, prepared=prepared, protocol=protocol,
+            headers=headers, facts=request_facts,
+        )
         if self._serialize:
-            # Queue the request and wait for the worker to process it
-            item = _QueueItem(
-                body=body, prepared=prepared, protocol=protocol,
-                headers=headers, facts=request_facts,
-            )
-            queue_depth = self._queue.qsize()
-            if queue_depth > 0:
-                logger.info("   Queued (depth=%d)", queue_depth + 1)
-
-            # For streaming requests, send SSE headers immediately so the
-            # client knows we're alive while waiting in the queue
-            if is_stream:
-                await self._send_sse_header(writer)
-
             self._queue.put_nowait(item)
-
-            # Wait for result, monitoring for client disconnect
-            result = await self._await_with_disconnect(item, writer)
         else:
-            if is_stream:
-                await self._send_sse_header(writer)
-            result = await self._run_handler(
+            item.active = asyncio.create_task(self._run_handler(
                 body, prepared, protocol, headers, request_facts,
-            )
+            ))
+            item.future = item.active
+        result = await self._await_with_disconnect(item, reader)
 
         if result is None:
             # Client disconnected
@@ -859,24 +854,39 @@ class HTTPServer:
     async def _await_with_disconnect(
         self,
         item: _QueueItem,
-        writer: asyncio.StreamWriter,
+        reader: asyncio.StreamReader | None,
     ) -> dict[str, Any] | list[dict[str, Any]] | Exception | None:
-        """Wait for a queued item's result, checking for client disconnect.
+        """Race inference against peer EOF, including while queued.
 
-        Returns None if the client disconnected.
+        The writer can stay open after peer FIN. This server accepts a single
+        request per connection, so any trailing bytes are not another request.
         """
-        while not item.future.done():
-            if writer.is_closing():
-                item.cancelled = True
-                logger.info("   Client disconnected, cancelling queued request")
-                return None
-            try:
-                await asyncio.wait_for(
-                    asyncio.shield(item.future), timeout=1.0,
-                )
-            except asyncio.TimeoutError:
-                continue
-        return item.future.result()
+        if reader is None:
+            return await item.future
+
+        async def wait_for_eof() -> None:
+            while await reader.read(4096):
+                pass
+
+        eof = asyncio.create_task(wait_for_eof())
+        try:
+            await asyncio.wait((item.future, eof), return_when=asyncio.FIRST_COMPLETED)
+            if item.future.done():
+                return item.future.result()
+            trace = item.facts.native_trace
+            logger.info(
+                "Client disconnected: %s, request_id=%s, attempts=%s, backend settlement unconfirmed",
+                "active" if item.active else "queued",
+                trace.request_id if trace else None, len(trace.attempts) if trace else None,
+            )
+            return None
+        finally:
+            eof.cancel()
+            if not item.future.done():
+                item.future.cancel()
+                if item.active is not None and item.active is not item.future:
+                    item.active.cancel()
+            await asyncio.gather(eof, item.future, return_exceptions=True)
 
     async def _run_handler(
         self,
