@@ -32,12 +32,12 @@ def response(finish="stop", text="answer", arguments=None, usage=None, **extra):
     return httpx.Response(200, json={"choices": [choice], "usage": usage})
 
 
-async def run(client, *replies, enabled=True, stream=False, **options):
+async def run(client, *replies, enabled=True, stream=False, fields=None, **options):
     client._http.post.side_effect = replies
     return await handle_chat_completions(
         {"model": "test", "messages": [{"role": "user", "content": "go"}],
          "tools": [{"type": "function", "function": {"name": "search"}}],
-         "stream": stream},
+         "stream": stream, **(fields or {})},
         client,
         ContextManager(strategy=NoCompact(), budget_tokens=8192),
         client_adapter=ClientAdapter.LLAMAFILE, native_auto=enabled, **options,
@@ -260,3 +260,24 @@ async def test_context_requires_valid_prompt_count_but_wire_keeps_partial_usage(
     else:
         assert facts.usage is None
     assert client._http.post.await_count == 1
+
+
+@pytest.mark.parametrize("choice", [None, "auto"])
+async def test_null_tool_choice_is_omitted_and_uses_native_finish(client, choice):
+    result = await run(client, response(), fields={"tool_choice": choice})
+    assert result["forge"]["retries"] == 0
+    assert client._http.post.await_count == 1
+    sent = client._http.post.await_args.kwargs["json"]
+    if choice is None:
+        assert "tool_choice" not in sent
+    else:
+        assert sent["tool_choice"] == choice
+
+
+@pytest.mark.parametrize("text", [None, "", "  ", "<think>hidden</think>"])
+async def test_stop_without_visible_text_does_not_prompt_for_a_tool(client, text):
+    facts = RequestFacts()
+    with pytest.raises(BackendError, match="no visible answer"):
+        await run(client, response(text=text, reasoning_content="private"), request_facts=facts)
+    assert client._http.post.await_count == 1
+    assert facts.native_trace.attempts[0]["cause"] == "empty_stop"

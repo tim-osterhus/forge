@@ -86,9 +86,10 @@ python -m forge.proxy --backend llamaserver --backend-url http://127.0.0.1:8080 
 ```
 
 This mode requires native tools, no injected respond tool and reasoning replay
-set to `none`. For OpenAI chat requests with tools and absent or `auto` tool
-choice, a single native `stop` with nonblank text and no calls ends the turn.
-Even text shaped like a tool call stays text. Structured calls require
+set to `none`. For OpenAI chat requests with tools and absent, null or
+`auto` tool choice, a single native `stop` with nonblank text and no calls ends the turn.
+A null choice is omitted downstream. Blank or reasoning-only stops fail without
+a tool nudge. Even text shaped like a tool call stays text. Structured calls require
 `tool_calls`. Unknown names and malformed arguments still use the existing
 bounded correction loop. Incomplete responses, ambiguous choices, HTTP errors
 (including synthetic tool rescues) and exhausted corrections fail the turn.
@@ -108,7 +109,8 @@ corresponds to one-based `X-Forge-Attempt` values. Entries contain HTTP
 `status`, native `finish_reason`, observed `usage` and a rejection `cause`
 (null on acceptance). Each rejected entry before the last explains the next
 attempt. `retries` counts additional POST attempts. A missing counter remains
-unknown. Top-level `usage` covers only the accepted attempt. Count all entries
+unknown. Context accounting requires a valid prompt count. Top-level `usage`
+covers only the accepted attempt. Count all entries
 for a request, allowing for missing usage and transport failures. Neither
 `[DONE]` nor an HTTP 200 proves a successful native finish.
 

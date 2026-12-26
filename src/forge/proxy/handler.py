@@ -324,10 +324,11 @@ class _NativeAutoValidator(ResponseValidator):
             attempt["cause"] = "invalid_finish"
             raise BackendError(502, f"expected native {expected} finish")
         attempt["cause"] = None
-        if not response.tool_calls and any(
-            isinstance(p, TextPart) and p.text.strip() for p in response.parts
-        ):
-            return ValidationResult(response)
+        if not response.tool_calls:
+            if any(isinstance(p, TextPart) and p.text.strip() for p in response.parts):
+                return ValidationResult(response)
+            attempt["cause"] = "empty_stop"
+            raise BackendError(502, "native stop has no visible answer")
         result = super().validate(response)
         if result.nudge:
             attempt["cause"] = result.nudge.kind
@@ -493,10 +494,12 @@ async def handle_chat_completions(
         and protocol == "openai"
         and client_adapter == ClientAdapter.LLAMAFILE
         and getattr(client, "mode", None) == "native"
-        and body.get("tool_choice", "auto") == "auto"
+        and body.get("tool_choice") in (None, "auto")
         and not inject_respond_tool
     )
     if native_auto:
+        if metadata.extra_fields.get("tool_choice") is None:
+            metadata.extra_fields.pop("tool_choice", None)
         metadata.native_trace = request_facts.native_trace = _NativeTrace()
         validator = _NativeAutoValidator(tool_names, request_facts)
     else:
