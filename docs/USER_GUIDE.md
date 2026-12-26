@@ -99,8 +99,11 @@ Dedicated reasoning fields and inline `<think>…</think>` or
 `[THINK]…[/THINK]` blocks are withheld. To show a literal example, enclose the
 whole pair in single backticks on one line. The parser recognizes simple
 examples without internal backticks or nested opening delimiters. Unquoted
-examples are indistinguishable from reasoning. Unbalanced or nested blocks
-can fail the request. This convention is specific to the opted-in path.
+examples are indistinguishable from reasoning. A template may supply the
+opening `<think>` itself. On a native `tool_calls` finish with structured
+calls and a single string ending in a lone `</think>`, Forge withholds the
+whole string and validates the calls as usual. Other unbalanced or nested
+blocks fail the request. This convention is specific to the opted-in path.
 
 The JSON response or final buffered SSE chunk includes a top-level `forge`
 object, also present on inference errors. Its `request_id` matches the
