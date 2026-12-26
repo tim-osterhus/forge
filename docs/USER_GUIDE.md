@@ -77,6 +77,48 @@ client = OpenAI(base_url="http://localhost:8081/v1")
 
 **Reliability note:** `--inject-respond-tool` explicitly opts into Forge's synthetic `respond` tool when tools are present; the default is off. When enabled, the call is stripped from the outbound response and the client sees normal text. See [ADR-013](decisions/013-text-response-intent.md) for the rationale and eval evidence.
 
+#### Native auto-tool turns
+
+For an external llama-server that supplies native OpenAI finish reasons, opt in at startup.
+
+```bash
+python -m forge.proxy --backend llamaserver --backend-url http://127.0.0.1:8080 --native-auto
+```
+
+This mode requires native tools, no injected respond tool and reasoning replay
+set to `none`. For OpenAI chat requests with tools and absent or `auto` tool
+choice, a single native `stop` with nonblank text and no calls ends the turn.
+Even text shaped like a tool call stays text. Structured calls require
+`tool_calls`. Unknown names and malformed arguments still use the existing
+bounded correction loop. Incomplete responses, ambiguous choices, HTTP errors
+(including synthetic tool rescues) and exhausted corrections fail the turn.
+No-tools, forced choices and Anthropic requests keep their usual reply handling.
+
+Dedicated reasoning fields and inline `<think>…</think>` or
+`[THINK]…[/THINK]` blocks are withheld. To show a literal example, enclose the
+whole pair in single backticks on one line. The parser recognizes simple
+examples without internal backticks or nested opening delimiters. Unquoted
+examples are indistinguishable from reasoning. Unbalanced or nested blocks
+can fail the request. This convention is specific to the opted-in path.
+
+The JSON response or final buffered SSE chunk includes a top-level `forge`
+object, also present on inference errors. Its `request_id` matches the
+`X-Forge-Request-Id` sent on each backend POST. The ordered `attempts` list
+corresponds to one-based `X-Forge-Attempt` values. Entries contain HTTP
+`status`, native `finish_reason`, observed `usage` and a rejection `cause`
+(null on acceptance). Each rejected entry before the last explains the next
+attempt. `retries` counts additional POST attempts. A missing counter remains
+unknown. Top-level `usage` covers only the accepted attempt. Count all entries
+for a request, allowing for missing usage and transport failures. Neither
+`[DONE]` nor an HTTP 200 proves a successful native finish.
+
+With this option, **keep the client write side open until the reply arrives**.
+The entire server treats peer EOF as cancellation, even on no-tools requests.
+Queued work is skipped and active HTTP work is cancelled locally. A dropped
+client cannot receive a final record. A POST attempt does not prove execution,
+and closing the transport does not prove backend settlement. The server records
+`backend_settlement` as `unconfirmed` and logs disconnects without message bodies.
+
 #### Using forge with Claude Code
 
 Claude Code speaks the Anthropic Messages API, which the proxy serves on `POST /v1/messages` — so you can point Claude Code at a forge-guarded local model. Start the proxy against any backend, then set two environment variables for the Claude Code process:

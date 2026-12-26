@@ -237,6 +237,7 @@ For the full guardrail surface, use `WorkflowRunner` directly. The proxy trades 
 | Flag | Default | Purpose |
 |---|---|---|
 | `--max-retries N` | 3 | Retry budget per validation failure |
+| `--native-auto` | off | [Require native finishes and report attempts](docs/USER_GUIDE.md#native-auto-tool-turns) on external llama-server |
 | `--no-rescue` | (rescue on) | Disable rescue parsing (debugging only) |
 | `--budget-mode {backend,manual,forge-full,forge-fast}` | `backend` | Managed backend allocation/reporting mode; Proxy never compacts caller history |
 | `--budget-tokens N` | — | Positive manual allocation with managed `--budget-mode manual`; reporting denominator only in unmanaged mode |
