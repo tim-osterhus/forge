@@ -1743,3 +1743,22 @@ class TestCorsAllowsApiKey:
             assert "x-api-key" in allow.lower()
         finally:
             await srv.stop()
+
+
+@pytest.mark.parametrize("serialize", [True, False])
+async def test_default_client_can_half_close_after_upload(server_factory, serialize):
+    _, port = await server_factory(text_reply("visible"), serialize=serialize)
+    reader, writer = await asyncio.open_connection("127.0.0.1", port)
+    try:
+        body = json.dumps({"messages": [{"role": "user", "content": "hi"}]}).encode()
+        writer.write(
+            b"POST /v1/chat/completions HTTP/1.1\r\nHost: localhost\r\n"
+            + f"Content-Length: {len(body)}\r\n\r\n".encode() + body
+        )
+        await writer.drain()
+        writer.write_eof()
+        data = await asyncio.wait_for(reader.read(), timeout=5)
+        assert b"200 OK" in data and b"visible" in data
+    finally:
+        writer.close()
+        await writer.wait_closed()

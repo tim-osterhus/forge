@@ -157,6 +157,7 @@ class _QueueItem:
     facts: RequestFacts = field(default_factory=RequestFacts)
     future: asyncio.Future = field(default=None)  # type: ignore[assignment]
     active: asyncio.Task | None = None
+    reader: asyncio.StreamReader | None = None
 
     def __post_init__(self) -> None:
         if self.future is None:
@@ -308,8 +309,12 @@ class HTTPServer:
         while True:
             item = await self._queue.get()
             try:
-                if item.future.cancelled():
+                if item.future.cancelled() or (
+                    item.reader is not None and (item.reader.at_eof() or item.reader.exception())
+                ):
                     logger.info("   Skipping cancelled request")
+                    if not item.future.done():
+                        item.future.set_result(None)
                     continue
                 item.active = asyncio.create_task(self._run_handler(
                     item.body, item.prepared, item.protocol, item.headers, item.facts,
@@ -731,6 +736,7 @@ class HTTPServer:
         item = _QueueItem(
             body=body, prepared=prepared, protocol=protocol,
             headers=headers, facts=request_facts,
+            reader=reader if self._native_auto else None,
         )
         if self._serialize:
             self._queue.put_nowait(item)
@@ -739,7 +745,7 @@ class HTTPServer:
                 body, prepared, protocol, headers, request_facts,
             ))
             item.future = item.active
-        result = await self._await_with_disconnect(item, reader)
+        result = await self._await_with_disconnect(item, writer)
 
         if result is None:
             # Client disconnected
@@ -854,14 +860,23 @@ class HTTPServer:
     async def _await_with_disconnect(
         self,
         item: _QueueItem,
-        reader: asyncio.StreamReader | None,
+        writer: asyncio.StreamWriter,
     ) -> dict[str, Any] | list[dict[str, Any]] | Exception | None:
         """Race inference against peer EOF, including while queued.
 
         The writer can stay open after peer FIN. This server accepts a single
         request per connection, so any trailing bytes are not another request.
         """
+        reader = item.reader
         if reader is None:
+            # Existing clients may half-close their upload and still expect
+            # a response. Only native-auto opts into EOF as cancellation.
+            if self._serialize:
+                while not item.future.done():
+                    if writer.is_closing():
+                        item.future.cancel()
+                        return None
+                    await asyncio.wait((item.future,), timeout=1.0)
             return await item.future
 
         async def wait_for_eof() -> None:
