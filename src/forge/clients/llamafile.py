@@ -657,7 +657,12 @@ class LlamafileClient:
             finish = choices[0].get("finish_reason")
             if finish in ("stop", "tool_calls", "length", "content_filter", "function_call"):
                 attempt["finish_reason"] = finish
-        self._record_usage(data)
+            # An absent or invalid prompt count cannot measure context use.
+            observed = attempt["usage"]
+            if observed and "prompt_tokens" in observed:
+                self._record_usage({"usage": observed})
+        else:
+            self._record_usage(data)
         if not choices:
             raise BackendError(
                 500, "response has no choices", raw_body=json.dumps(data, default=str)

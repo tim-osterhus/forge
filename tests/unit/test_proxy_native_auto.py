@@ -12,6 +12,7 @@ from forge.clients.llamafile import LlamafileClient
 from forge.context.manager import ContextManager
 from forge.context.strategies import NoCompact
 from forge.errors import BackendError
+from forge.proxy.handler import RequestFacts
 from forge.proxy.server import HTTPServer
 from tests.canonical import handle_chat_completions
 
@@ -237,4 +238,25 @@ async def test_peer_closed_before_validation_blocks_correction(client, reset):
         "tools": [{"type": "function", "function": {"name": "search"}}],
     }).encode()
     await server._handle_completions(writer, body, reader=reader)
+    assert client._http.post.await_count == 1
+
+
+@pytest.mark.parametrize(("usage", "expected"), [
+    (None, None), ("unknown", None), (True, None), ([], None),
+    ({"prompt_tokens": True, "completion_tokens": False}, None),
+    ({"prompt_tokens": None, "total_tokens": 8}, {"total_tokens": 8}),
+    ({"completion_tokens": 2}, {"completion_tokens": 2}),
+    ({"prompt_tokens": 0, "total_tokens": -1}, {"prompt_tokens": 0}),
+    ({"prompt_tokens": 9, "completion_tokens": None}, {"prompt_tokens": 9}),
+])
+async def test_context_requires_valid_prompt_count_but_wire_keeps_partial_usage(
+    client, usage, expected
+):
+    facts = RequestFacts()
+    result = await run(client, response(usage=usage), request_facts=facts)
+    assert result["usage"] == result["forge"]["attempts"][0]["usage"] == expected
+    if expected and "prompt_tokens" in expected:
+        assert facts.usage.prompt_tokens == expected["prompt_tokens"]
+    else:
+        assert facts.usage is None
     assert client._http.post.await_count == 1
