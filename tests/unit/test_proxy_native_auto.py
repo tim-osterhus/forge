@@ -84,3 +84,32 @@ async def test_multiple_choices_and_synthetic_http_500_are_not_native(client):
         with pytest.raises(BackendError):
             await run(client, reply)
     assert client._http.post.await_count == 2
+
+
+@pytest.mark.parametrize("stream", [False, True])
+async def test_native_correction_reports_only_this_requests_attempts(client, stream):
+    bad = response("tool_calls", None, '{"q":', usage={"prompt_tokens": 5})
+    good = response("tool_calls", None, '{"q":"ok"}',
+                    usage={"prompt_tokens": 11, "completion_tokens": 4, "total_tokens": 15})
+    result = await run(client, bad, good, stream=stream)
+    terminal = result[-1] if stream else result
+    assert terminal["choices"][0]["finish_reason"] == "tool_calls"
+    trace = terminal["forge"]
+    assert trace["retries"] == 1
+    assert trace["backend_settlement"] == "unconfirmed"
+    assert trace["attempts"] == [
+        {"status": 200, "finish_reason": "tool_calls", "cause": "tool_arg_validation",
+         "usage": {"prompt_tokens": 5}},
+        {"status": 200, "finish_reason": "tool_calls", "cause": None,
+         "usage": {"prompt_tokens": 11, "completion_tokens": 4, "total_tokens": 15}},
+    ]
+    assert client._http.post.await_count == 2
+    for i, call in enumerate(client._http.post.await_args_list, 1):
+        assert call.kwargs["headers"]["X-Forge-Request-Id"] == trace["request_id"]
+        assert call.kwargs["headers"]["X-Forge-Attempt"] == str(i)
+    assert "[ToolArgValidationError]" in call.kwargs["json"]["messages"][-1]["content"]
+    next_result = await run(client, response())
+    assert next_result["forge"]["request_id"] != trace["request_id"]
+    assert next_result["forge"]["retries"] == 0
+    assert next_result["forge"]["attempts"][0]["usage"] is None
+    assert next_result["usage"] is None

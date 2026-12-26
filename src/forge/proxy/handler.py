@@ -13,6 +13,7 @@ from forge.clients.base import (
     RequestMetadata,
     TokenUsage,
     _capture_usage,
+    _NativeTrace,
     redact_auth_headers,
 )
 from forge.context.manager import ContextManager
@@ -89,6 +90,7 @@ class RequestFacts:
     reporting_eligible: bool = True
     completed: bool = False
     usage: TokenUsage | None = None
+    native_trace: _NativeTrace | None = None
 
 
 def observe_request_context(
@@ -304,16 +306,27 @@ def _prepare_request(
 class _NativeAutoValidator(ResponseValidator):
     """A native stop can end an OpenAI auto-tool turn without a tool."""
 
+    def __init__(self, tool_names: list[str], trace: _NativeTrace) -> None:
+        super().__init__(tool_names, rescue_enabled=False)
+        self.trace = trace
+
     def validate(self, response: RichMessage) -> ValidationResult:
-        if response.tool_calls:
-            if response.native_finish_reason != "tool_calls":
-                raise BackendError(502, "expected native tool_calls finish")
-            return super().validate(response)
-        if response.native_finish_reason != "stop":
-            raise BackendError(502, "expected native stop finish")
-        if any(isinstance(p, TextPart) and p.text.strip() for p in response.parts):
+        if not self.trace.attempts:
+            raise BackendError(502, "missing native attempt")
+        attempt = self.trace.attempts[-1]
+        expected = "tool_calls" if response.tool_calls else "stop"
+        if attempt["finish_reason"] != expected:
+            attempt["cause"] = "invalid_finish"
+            raise BackendError(502, f"expected native {expected} finish")
+        attempt["cause"] = None
+        if not response.tool_calls and any(
+            isinstance(p, TextPart) and p.text.strip() for p in response.parts
+        ):
             return ValidationResult(response)
-        return super().validate(response)
+        result = super().validate(response)
+        if result.nudge:
+            attempt["cause"] = result.nudge.kind
+        return result
 
 
 async def handle_chat_completions(
@@ -478,8 +491,11 @@ async def handle_chat_completions(
         and body.get("tool_choice", "auto") == "auto"
         and not inject_respond_tool
     )
-    validator_type = _NativeAutoValidator if native_auto else ResponseValidator
-    validator = validator_type(tool_names, rescue_enabled=rescue_enabled)
+    if native_auto:
+        metadata.native_trace = request_facts.native_trace = _NativeTrace()
+        validator = _NativeAutoValidator(tool_names, metadata.native_trace)
+    else:
+        validator = ResponseValidator(tool_names, rescue_enabled=rescue_enabled)
     error_tracker = ErrorTracker(
         max_retries=max_retries, max_tool_errors=max_tool_errors
     )
@@ -526,8 +542,13 @@ async def handle_chat_completions(
     request_facts.usage = usage
     request_facts.completed = True
 
-    if native_auto:
-        return _emit_reply(reply, model_name, protocol, is_stream, usage, reasoning_replay)
+    if metadata.native_trace is not None:
+        result_body = _emit_reply(reply, model_name, protocol, is_stream, usage, reasoning_replay)
+        terminal = result_body[-1] if isinstance(result_body, list) else result_body
+        terminal["forge"] = metadata.native_trace.wire()
+        # Report only observed counters, including missing or partial usage.
+        terminal["usage"] = metadata.native_trace.attempts[-1]["usage"]
+        return result_body
 
     if any(tc.name != RESPOND_TOOL_NAME for tc in tool_calls):
         parts = [

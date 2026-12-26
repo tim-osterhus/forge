@@ -577,6 +577,7 @@ class LlamafileClient:
             self._chat_url,
             dict(headers),
             tuple(t.name for t in tools or []),
+            native_trace=metadata.native_trace,
         )
 
     def _prompt_reply(
@@ -611,9 +612,27 @@ class LlamafileClient:
         )
 
     async def send(self, request: InferenceRequest) -> RichMessage:
-        resp = await self._http.post(
-            request.url, json=request.payload, headers=request.headers
-        )
+        trace = request.native_trace
+        headers = request.headers
+        if trace is not None:
+            attempt = {
+                "status": None, "finish_reason": None, "usage": None,
+                "cause": "transport_error",
+            }
+            trace.attempts.append(attempt)
+            headers = {
+                **(headers or {}),
+                "X-Forge-Request-Id": trace.request_id,
+                "X-Forge-Attempt": str(len(trace.attempts)),
+            }
+        resp = await self._http.post(request.url, json=request.payload, headers=headers)
+        if trace is not None:
+            attempt["status"] = resp.status_code
+            if resp.status_code != 200:
+                # Never count a synthetic rescue of an HTTP error as a native call.
+                attempt["cause"] = "http_error"
+                raise BackendError(resp.status_code, raw_body=resp.text)
+            attempt["cause"] = "invalid_response"
         if (
             self.mode == "native"
             and resp.status_code == 500
@@ -623,19 +642,30 @@ class LlamafileClient:
         if resp.status_code != 200:
             raise BackendError(resp.status_code, raw_body=resp.text)
         data = resp.json()
-        self._record_usage(data)
         choices = data.get("choices") or []
+        if trace is not None:
+            usage = data.get("usage")
+            if isinstance(usage, dict):
+                attempt["usage"] = {
+                    key: usage[key]
+                    for key in ("prompt_tokens", "completion_tokens", "total_tokens")
+                    if type(usage.get(key)) is int and usage[key] >= 0
+                } or None
+            if not isinstance(choices, list) or len(choices) != 1:
+                attempt["cause"] = "choice_count"
+                raise BackendError(502, "expected a single native choice")
+            finish = choices[0].get("finish_reason")
+            if finish in ("stop", "tool_calls", "length", "content_filter", "function_call"):
+                attempt["finish_reason"] = finish
+        self._record_usage(data)
         if not choices:
             raise BackendError(
                 500, "response has no choices", raw_body=json.dumps(data, default=str)
             )
-        reply = self._prompt_reply(
+        return self._prompt_reply(
             openai_reply(choices[0].get("message", {}), capture_reasoning=self._think),
             request,
         )
-        if len(choices) == 1 and self.mode == "native":
-            reply.native_finish_reason = choices[0].get("finish_reason")
-        return reply
 
     async def send_stream(
         self, request: InferenceRequest

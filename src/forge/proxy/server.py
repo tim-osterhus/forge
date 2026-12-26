@@ -752,7 +752,11 @@ class HTTPServer:
             return
 
         if isinstance(result, Exception):
-            await self._send_exception(writer, result, protocol, as_stream=is_stream)
+            trace = request_facts.native_trace
+            await self._send_exception(
+                writer, result, protocol, as_stream=is_stream,
+                evidence=trace.wire() if trace else None,
+            )
             return
 
         if writer.is_closing():
@@ -807,6 +811,7 @@ class HTTPServer:
         exc: Exception,
         protocol: str,
         as_stream: bool,
+        evidence: dict[str, Any] | None = None,
     ) -> None:
         """Send an exception as the response.
 
@@ -841,7 +846,13 @@ class HTTPServer:
                 {"type": "error", "error": {"type": "api_error", "message": error_msg}}
                 if protocol == "anthropic" else {"error": error_msg}
             )
+            if evidence is not None:
+                event["forge"] = evidence
             await self._send_sse_body(writer, [event], protocol=protocol)
+        elif evidence is not None:
+            await self._send_json(writer, status, json.dumps({
+                "error": {"message": error_msg, "type": "proxy_error"}, "forge": evidence,
+            }))
         else:
             await self._send_error(writer, status, error_msg)
 

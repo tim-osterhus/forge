@@ -8,6 +8,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Protocol, runtime_checkable
+from uuid import uuid4
 
 from forge.core.messages import ConversationState, RichMessage
 from forge.core.workflow import ToolDefinition
@@ -269,6 +270,22 @@ class StreamChunk:
 
 
 @dataclass
+class _NativeTrace:
+    """One optional, request-owned record of buffered llama POSTs."""
+
+    request_id: str = field(default_factory=lambda: uuid4().hex)
+    attempts: list[dict[str, Any]] = field(default_factory=list)
+
+    def wire(self) -> dict[str, Any]:
+        return {
+            "request_id": self.request_id,
+            "attempts": self.attempts,
+            "retries": max(0, len(self.attempts) - 1),
+            "backend_settlement": "unconfirmed",
+        }
+
+
+@dataclass
 class RequestMetadata:
     """Per-call routing, sampling, request extras, credentials and replay policy."""
 
@@ -278,6 +295,7 @@ class RequestMetadata:
     extra_headers: dict[str, str] | None = None
     source_protocol: str = "openai"
     reasoning_replay: ReasoningReplay = DEFAULT_REASONING_REPLAY
+    native_trace: _NativeTrace | None = None
 
 
 @dataclass
@@ -288,6 +306,7 @@ class InferenceRequest:
     url: str
     headers: dict[str, str] | None = None
     tool_names: tuple[str, ...] = ()
+    native_trace: _NativeTrace | None = None
 
 
 @runtime_checkable
