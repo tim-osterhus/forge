@@ -629,10 +629,13 @@ class LlamafileClient:
             raise BackendError(
                 500, "response has no choices", raw_body=json.dumps(data, default=str)
             )
-        return self._prompt_reply(
+        reply = self._prompt_reply(
             openai_reply(choices[0].get("message", {}), capture_reasoning=self._think),
             request,
         )
+        if len(choices) == 1 and self.mode == "native":
+            reply.native_finish_reason = choices[0].get("finish_reason")
+        return reply
 
     async def send_stream(
         self, request: InferenceRequest

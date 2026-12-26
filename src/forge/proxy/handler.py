@@ -35,6 +35,7 @@ from forge.errors import (
     ToolCallError,
 )
 from forge.guardrails import ErrorTracker, ResponseValidator
+from forge.guardrails.response_validator import ValidationResult
 from forge.proxy.auth import resolve_inbound_credential
 from forge.proxy.convert import (
     openai_to_messages,
@@ -300,6 +301,21 @@ def _prepare_request(
     return _PreparedRequest(state, tools, extra_headers)
 
 
+class _NativeAutoValidator(ResponseValidator):
+    """A native stop can end an OpenAI auto-tool turn without a tool."""
+
+    def validate(self, response: RichMessage) -> ValidationResult:
+        if response.tool_calls:
+            if response.native_finish_reason != "tool_calls":
+                raise BackendError(502, "expected native tool_calls finish")
+            return super().validate(response)
+        if response.native_finish_reason != "stop":
+            raise BackendError(502, "expected native stop finish")
+        if any(isinstance(p, TextPart) and p.text.strip() for p in response.parts):
+            return ValidationResult(response)
+        return super().validate(response)
+
+
 async def handle_chat_completions(
     body: dict[str, Any],
     client: LLMClient,
@@ -452,7 +468,15 @@ async def handle_chat_completions(
         )
 
     # Set up guardrails
-    validator = ResponseValidator(tool_names, rescue_enabled=rescue_enabled)
+    native_auto = (
+        protocol == "openai"
+        and client_adapter == ClientAdapter.LLAMAFILE
+        and getattr(client, "mode", None) == "native"
+        and body.get("tool_choice", "auto") == "auto"
+        and not inject_respond_tool
+    )
+    validator_type = _NativeAutoValidator if native_auto else ResponseValidator
+    validator = validator_type(tool_names, rescue_enabled=rescue_enabled)
     error_tracker = ErrorTracker(
         max_retries=max_retries, max_tool_errors=max_tool_errors
     )
@@ -469,6 +493,8 @@ async def handle_chat_completions(
             metadata=metadata,
         )
     except ToolCallError as exc:
+        if native_auto:
+            raise BackendError(502, "tool validation exhausted") from exc
         # Retries exhausted — the model kept returning text instead of tool
         # calls. Return the last text response to the client rather than an
         # error. The client's own agentic loop can decide what to do.
@@ -487,6 +513,8 @@ async def handle_chat_completions(
 
     # run_inference returns None when max_attempts exhausted
     if result is None:
+        if native_auto:
+            raise BackendError(502, "attempt limit exhausted")
         return _emit_text("", model_name, protocol, is_stream)
 
     reply = result.response
@@ -494,6 +522,9 @@ async def handle_chat_completions(
     usage = result.usage
     request_facts.usage = usage
     request_facts.completed = True
+
+    if native_auto:
+        return _emit_reply(reply, model_name, protocol, is_stream, usage, reasoning_replay)
 
     if any(tc.name != RESPOND_TOOL_NAME for tc in tool_calls):
         parts = [

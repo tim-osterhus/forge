@@ -78,6 +78,8 @@ class RichMessage:
     content_shape: Literal["string", "blocks", "null"] = "string"
     # Preserve an explicit whole-message empty field; never denotes an invocation.
     empty_tool_calls: bool = False
+    # Local observation only. Do not render it as message content or a wire extra.
+    native_finish_reason: str | None = field(default=None, repr=False, compare=False)
 
     @property
     def tool_calls(self) -> list[ToolCallPart]:
