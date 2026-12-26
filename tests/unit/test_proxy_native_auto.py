@@ -281,3 +281,99 @@ async def test_stop_without_visible_text_does_not_prompt_for_a_tool(client, text
         await run(client, response(text=text, reasoning_content="private"), request_facts=facts)
     assert client._http.post.await_count == 1
     assert facts.native_trace.attempts[0]["cause"] == "empty_stop"
+
+
+async def send_request(server, stream):
+    port = server._server.sockets[0].getsockname()[1]
+    reader, writer = await asyncio.open_connection("127.0.0.1", port)
+    body = json.dumps({
+        "messages": [{"role": "user", "content": "go"}],
+        "tools": [{"type": "function", "function": {"name": "search"}}],
+        "stream": stream,
+    }).encode()
+    writer.write(
+        b"POST /v1/chat/completions HTTP/1.1\r\nHost: localhost\r\n"
+        + f"Content-Length: {len(body)}\r\n\r\n".encode() + body
+    )
+    await writer.drain()
+    return reader, writer
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("transport", [False, True])
+async def test_error_after_correction_preserves_wire_evidence(client, stream, transport, caplog):
+    server = HTTPServer(
+        client, ContextManager(strategy=NoCompact(), budget_tokens=8192),
+        ClientAdapter.LLAMAFILE, port=0, serialize_requests=True, native_auto=True,
+    )
+    marker = "private-backend-detail"
+    client._http.post.side_effect = [
+        response("tool_calls", None, '{"query":', usage={"completion_tokens": 3}),
+        httpx.ConnectError(marker) if transport else httpx.Response(503, text=marker),
+    ]
+    await server.start()
+    try:
+        async with asyncio.timeout(5):
+            reader, writer = await send_request(server, stream)
+            try:
+                raw = (await reader.read()).decode()
+            finally:
+                writer.close()
+                await writer.wait_closed()
+    finally:
+        await server.stop()
+    head, body = raw.split("\r\n\r\n", 1)
+    assert marker not in raw and marker not in caplog.text
+    if stream:
+        assert "200 OK" in head
+        frames = [line[6:] for line in body.splitlines() if line.startswith("data: ")]
+        assert len(frames) == 2 and frames[-1] == "[DONE]"
+        event = json.loads(frames[0])
+    else:
+        assert "502 Bad Gateway" in head
+        event = json.loads(body)
+    assert "error" in event and "choices" not in event
+    trace = event["forge"]
+    assert trace["backend_settlement"] == "unconfirmed"
+    assert trace["retries"] == 1 and client._http.post.await_count == 2
+    assert trace["attempts"] == [
+        {"status": 200, "finish_reason": "tool_calls", "usage": {"completion_tokens": 3},
+         "cause": "tool_arg_validation"},
+        {"status": None if transport else 503, "finish_reason": None, "usage": None,
+         "cause": "transport_error" if transport else "http_error"},
+    ]
+    for n, post in enumerate(client._http.post.await_args_list, 1):
+        assert post.kwargs["headers"]["X-Forge-Request-Id"] == trace["request_id"]
+        assert post.kwargs["headers"]["X-Forge-Attempt"] == str(n)
+
+
+async def test_stopping_serialized_server_waits_for_active_post_cleanup(client):
+    server = HTTPServer(
+        client, ContextManager(strategy=NoCompact(), budget_tokens=8192),
+        ClientAdapter.LLAMAFILE, port=0, serialize_requests=True, native_auto=True,
+    )
+    started, cleaned = asyncio.Event(), asyncio.Event()
+
+    async def post(*args, **kwargs):
+        started.set()
+        try:
+            await asyncio.Future()
+        except asyncio.CancelledError:
+            await asyncio.sleep(0)
+            cleaned.set()
+            raise
+
+    client._http.post.side_effect = post
+    await server.start()
+    reader, writer = await send_request(server, stream=False)
+    try:
+        async with asyncio.timeout(5):
+            await started.wait()
+            await server.stop()
+            assert cleaned.is_set() and server._worker_task is None
+            assert client._http.post.await_count == 1
+            assert await reader.read() == b""
+    finally:
+        writer.close()
+        await writer.wait_closed()
+        await server.stop()

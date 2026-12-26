@@ -625,7 +625,13 @@ class LlamafileClient:
                 "X-Forge-Request-Id": trace.request_id,
                 "X-Forge-Attempt": str(len(trace.attempts)),
             }
-        resp = await self._http.post(request.url, json=request.payload, headers=headers)
+        try:
+            resp = await self._http.post(request.url, json=request.payload, headers=headers)
+        except httpx.TransportError:
+            if trace is None:
+                raise
+            # The transport message may contain a URL or peer-supplied details.
+            raise BackendError(502, "backend transport failure") from None
         if trace is not None:
             attempt["status"] = resp.status_code
             if resp.status_code != 200:
