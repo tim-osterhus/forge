@@ -300,8 +300,8 @@ async def send_request(server, stream):
 
 
 @pytest.mark.parametrize("stream", [False, True])
-@pytest.mark.parametrize("transport", [False, True])
-async def test_error_after_correction_preserves_wire_evidence(client, stream, transport, caplog):
+@pytest.mark.parametrize("cause", ["http_error", "transport_error", "request_error"])
+async def test_error_after_correction_preserves_wire_evidence(client, stream, cause, caplog):
     server = HTTPServer(
         client, ContextManager(strategy=NoCompact(), budget_tokens=8192),
         ClientAdapter.LLAMAFILE, port=0, serialize_requests=True, native_auto=True,
@@ -309,7 +309,11 @@ async def test_error_after_correction_preserves_wire_evidence(client, stream, tr
     marker = "private-backend-detail"
     client._http.post.side_effect = [
         response("tool_calls", None, '{"query":', usage={"completion_tokens": 3}),
-        httpx.ConnectError(marker) if transport else httpx.Response(503, text=marker),
+        {
+            "http_error": httpx.Response(503, text=marker),
+            "transport_error": httpx.ConnectError(marker),
+            "request_error": httpx.DecodingError(marker),
+        }[cause],
     ]
     await server.start()
     try:
@@ -339,8 +343,8 @@ async def test_error_after_correction_preserves_wire_evidence(client, stream, tr
     assert trace["attempts"] == [
         {"status": 200, "finish_reason": "tool_calls", "usage": {"completion_tokens": 3},
          "cause": "tool_arg_validation"},
-        {"status": None if transport else 503, "finish_reason": None, "usage": None,
-         "cause": "transport_error" if transport else "http_error"},
+        {"status": 503 if cause == "http_error" else None, "finish_reason": None,
+         "usage": None, "cause": cause},
     ]
     for n, post in enumerate(client._http.post.await_args_list, 1):
         assert post.kwargs["headers"]["X-Forge-Request-Id"] == trace["request_id"]

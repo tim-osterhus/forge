@@ -627,11 +627,14 @@ class LlamafileClient:
             }
         try:
             resp = await self._http.post(request.url, json=request.payload, headers=headers)
-        except httpx.TransportError:
+        except httpx.RequestError as exc:
             if trace is None:
                 raise
-            # The transport message may contain a URL or peer-supplied details.
-            raise BackendError(502, "backend transport failure") from None
+            # Request errors, including decoding failures, may reveal peer data.
+            if isinstance(exc, httpx.TransportError):
+                raise BackendError(502, "backend transport failure") from None
+            attempt["cause"] = "request_error"
+            raise BackendError(502, "backend request failure") from None
         if trace is not None:
             attempt["status"] = resp.status_code
             if resp.status_code != 200:
