@@ -377,3 +377,42 @@ async def test_stopping_serialized_server_waits_for_active_post_cleanup(client):
         writer.close()
         await writer.wait_closed()
         await server.stop()
+
+
+async def test_stop_closes_connected_queued_client_without_dispatch(client):
+    server = HTTPServer(
+        client, ContextManager(strategy=NoCompact(), budget_tokens=8192),
+        ClientAdapter.LLAMAFILE, port=0, serialize_requests=True, native_auto=True,
+    )
+    started, cleaned = asyncio.Event(), asyncio.Event()
+
+    async def post(*args, **kwargs):
+        started.set()
+        try:
+            await asyncio.Future()
+        finally:
+            await asyncio.sleep(0)
+            cleaned.set()
+
+    client._http.post.side_effect = post
+    await server.start()
+    writers = []
+    try:
+        async with asyncio.timeout(5):
+            active, writer = await send_request(server, stream=False)
+            writers.append(writer)
+            await started.wait()
+            queued, writer = await send_request(server, stream=True)
+            writers.append(writer)
+            assert b"200 OK" in await queued.readuntil(b"\r\n\r\n")
+            assert server._queue.qsize() == 1
+            await server.stop()
+            assert cleaned.is_set() and server._worker_task is None
+            assert await active.read() == await queued.read() == b""
+            await server._queue.join()
+            assert client._http.post.await_count == 1
+    finally:
+        for writer in writers:
+            writer.close()
+            await writer.wait_closed()
+        await server.stop()

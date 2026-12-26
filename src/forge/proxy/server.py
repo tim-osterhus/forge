@@ -230,6 +230,7 @@ class HTTPServer:
         self._serialize = serialize_requests
         self._queue: asyncio.Queue[_QueueItem] = asyncio.Queue()
         self._worker_task: asyncio.Task | None = None
+        self._stopping = False
 
     def _configure_metadata_courier(
         self,
@@ -268,6 +269,7 @@ class HTTPServer:
 
     async def start(self) -> None:
         """Start listening for connections."""
+        self._stopping = False
         if self._serialize:
             self._worker_task = asyncio.create_task(self._inference_worker())
         try:
@@ -283,9 +285,16 @@ class HTTPServer:
 
     async def stop(self) -> None:
         """Stop the server."""
-        await self._stop_worker()
+        self._stopping = True
         if self._server is not None:
             self._server.close()
+        # Queued connections need their futures resolved before wait_closed()
+        # can finish. No worker will service these requests after cancellation.
+        while not self._queue.empty():
+            self._queue.get_nowait().future.cancel()
+            self._queue.task_done()
+        await self._stop_worker()
+        if self._server is not None:
             await self._server.wait_closed()
             self._server = None
         if self._metadata_courier is not None:
@@ -306,7 +315,7 @@ class HTTPServer:
 
         Ensures only one inference runs at a time (single-GPU constraint).
         """
-        while True:
+        while not self._stopping:
             item = await self._queue.get()
             try:
                 if item.future.cancelled() or (
@@ -747,6 +756,9 @@ class HTTPServer:
                 reader=reader if self._native_auto else None,
             )
             if self._serialize:
+                # An accepted connection can finish reading during shutdown.
+                if self._stopping:
+                    return
                 self._queue.put_nowait(item)
             else:
                 item.active = asyncio.create_task(self._run_handler(
