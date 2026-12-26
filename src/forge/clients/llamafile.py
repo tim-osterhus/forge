@@ -680,6 +680,7 @@ class LlamafileClient:
             openai_reply(
                 choices[0].get("message", {}), capture_reasoning=self._think,
                 native_auto=trace is not None,
+                native_tool_finish=trace is not None and finish == "tool_calls",
             ),
             request,
         )

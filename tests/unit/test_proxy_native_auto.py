@@ -146,6 +146,56 @@ async def test_unbalanced_reasoning_fails_closed(client, text):
     assert client._http.post.await_count == 1
 
 
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("size", [88, 256], ids=["search", "log"])
+async def test_implicit_think_tool_turn_withholds_entire_prefix(client, stream, size):
+    text = "private".ljust(size, "x") + "</think>"
+    result = await run(
+        client, response("tool_calls", text, '{"q":"ok"}', reasoning_content="secret"),
+        stream=stream,
+    )
+    first, last = (result[0], result[-1]) if stream else (result, result)
+    item = first["choices"][0]["delta" if stream else "message"]
+    assert item.get("content") is None
+    call, = item["tool_calls"]
+    assert call["function"]["name"] == "search"
+    assert json.loads(call["function"]["arguments"]) == {"q": "ok"}
+    assert not any(s in str(result) for s in ("private", "secret", "</think>"))
+    assert last["choices"][0]["finish_reason"] == "tool_calls"
+    assert last["forge"]["retries"] == 0
+    assert client._http.post.await_count == 1
+
+
+@pytest.mark.parametrize(("finish", "text", "args"), [
+    ("stop", "answer</think>", None),
+    ("stop", "private</think>", "{}"),
+    ("length", "private</think>", "{}"),
+    ("tool_calls", "private</think>", None),
+    ("tool_calls", "private</think>visible", "{}"),
+    ("tool_calls", "private</think></think>", "{}"),
+    ("tool_calls", "<think>hidden</think>private</think>", "{}"),
+    ("tool_calls", "[THINK]private</think>", "{}"),
+    ("tool_calls", "private[/THINK]", "{}"),
+    ("tool_calls", [{"type": "text", "text": "private</think>"}], "{}"),
+])
+async def test_implicit_think_refuses_ambiguous_turns(client, finish, text, args):
+    with pytest.raises(BackendError):
+        await run(client, response(finish, text, args))
+    assert client._http.post.await_count == 1
+
+
+async def test_implicit_think_still_validates_arguments_without_replay(client):
+    result = await run(
+        client, response("tool_calls", "private</think>", '{"q":'),
+        response("tool_calls", None, '{"q":"ok"}'),
+    )
+    assert result["forge"]["retries"] == 1
+    assert result["forge"]["attempts"][0]["cause"] == "tool_arg_validation"
+    assert client._http.post.await_count == 2
+    assert "private" not in str(client._http.post.await_args.kwargs["json"]["messages"])
+    assert "private" not in str(result)
+
+
 @pytest.mark.parametrize("serialized", [True, False])
 async def test_disconnect_aborts_correction_and_skips_queued_turn(client, serialized):
     server = HTTPServer(

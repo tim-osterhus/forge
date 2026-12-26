@@ -20,7 +20,7 @@ _NATIVE_TAG = re.compile(
 )
 
 
-def _visible_native_text(text: str) -> str:
+def _visible_native_text(text: str, *, implicit_think: bool = False) -> str:
     closing = None
     visible = []
     start = 0
@@ -34,6 +34,13 @@ def _visible_native_text(text: str) -> str:
         elif closing is None and tag in ("<think>", "[THINK]"):
             visible.append(text[start:match.start()])
             closing = "</think>" if tag == "<think>" else "[/THINK]"
+        elif (
+            implicit_think and closing is None and start == 0
+            and tag == "</think>" and not text[match.end():].strip()
+        ):
+            # A template may supply the opening tag. Withhold the entire
+            # prefix, never infer visible text from an unmatched delimiter.
+            return ""
         else:
             raise BackendError(502, "ambiguous reasoning delimiters")
     if closing is not None:
@@ -43,7 +50,7 @@ def _visible_native_text(text: str) -> str:
 
 def openai_reply(
     message: dict, *, capture_reasoning: bool = True, ollama: bool = False,
-    native_auto: bool = False,
+    native_auto: bool = False, native_tool_finish: bool = False,
 ) -> RichMessage:
     value = dict(message)
     value["role"] = "assistant"
@@ -61,7 +68,13 @@ def openai_reply(
     for part in list(reply.parts):
         if isinstance(part, TextPart):
             if native_auto:
-                part.text = _visible_native_text(part.text)
+                part.text = _visible_native_text(
+                    part.text,
+                    implicit_think=(
+                        native_tool_finish and isinstance(value.get("content"), str)
+                        and bool(reply.tool_calls)
+                    ),
+                )
                 continue
             thinking, text = extract_think_tags(part.text)
             part.text = text
